@@ -1,131 +1,168 @@
-# Smart Pillbox — IoT Medication Monitoring Dashboard
+# Smart Pillbox: IoT Medication Adherence Monitoring
 
-An IoT-connected pillbox and live Streamlit dashboard that tracks whether medication is actually taken.
+An IoT-connected pillbox and a live Streamlit dashboard that records whether medication was actually taken, when, and how adherence trends across the week.
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python">
-  <img src="https://img.shields.io/badge/Streamlit-Dashboard-FF4B4B?style=flat-square&logo=streamlit&logoColor=white" alt="Streamlit">
-  <img src="https://img.shields.io/badge/ThingSpeak-IoT%20Cloud-00A0DF?style=flat-square" alt="ThingSpeak">
-  <img src="https://img.shields.io/badge/Pandas-Data-150458?style=flat-square&logo=pandas&logoColor=white" alt="Pandas">
-  <img src="https://img.shields.io/badge/Altair-Visualisation-1F77B4?style=flat-square" alt="Altair">
-</p>
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![Streamlit](https://img.shields.io/badge/Streamlit-dashboard-FF4B4B?logo=streamlit&logoColor=white)
+![ThingSpeak](https://img.shields.io/badge/IoT-ThingSpeak-0B5FFF)
+![Hardware](https://img.shields.io/badge/Hardware-ESP8266-444)
+
+## Table of contents
+
+1. [Overview](#overview)
+2. [System architecture](#system-architecture)
+3. [Data flow](#data-flow)
+4. [Data model](#data-model)
+5. [Features](#features)
+6. [Technology stack](#technology-stack)
+7. [Getting started](#getting-started)
+8. [Configuration and security](#configuration-and-security)
+9. [Repository layout](#repository-layout)
+10. [Roadmap](#roadmap)
 
 ## Overview
 
-Missed doses are one of the most common and most preventable causes of treatment failure. Reminders alone do not solve the problem, because nobody can tell afterwards whether the pill was actually taken.
+Missed doses are among the most common and most preventable causes of treatment failure. Reminders alone do not close the loop, because nobody can verify afterwards that the pill was taken.
 
-**Smart Pillbox** closes that loop. A sensor-equipped pillbox reports every intake event to the cloud, and this Streamlit dashboard turns that raw stream into something a patient, a caregiver, or a clinician can read at a glance: what was taken, when, how long ago, and how the week is trending.
+Smart Pillbox closes that loop. A sensor-equipped pillbox reports every intake event to the cloud, and the dashboard in this repository turns the raw event stream into a view that a patient, a caregiver or a clinician can read at a glance: what was taken, when, how long ago, and how the week is trending.
 
-- **Patients** get a clear record of what they have already taken, which removes double-dosing guesswork.
-- **Caregivers** can verify adherence remotely instead of relying on self-reporting.
-- **Clinicians** gain objective adherence data to interpret alongside treatment outcomes.
+| Stakeholder | Benefit |
+| --- | --- |
+| Patient | A clear record of what has been taken, which removes double-dosing guesswork |
+| Caregiver | Remote verification of adherence instead of self-reporting |
+| Clinician | Objective adherence data to interpret alongside treatment outcomes |
+
+## System architecture
+
+```mermaid
+flowchart LR
+    subgraph Device["Pillbox prototype"]
+        S["HC-SR04 ultrasonic sensor"] --> M["ESP8266 microcontroller"]
+        R["RTC"] --> M
+        M --> O["OLED display"]
+    end
+    M -- "HTTPS, Wi-Fi" --> T[("ThingSpeak channel<br/>field1-field8")]
+    T -- "REST API, JSON feeds" --> A["Streamlit application<br/>new.py"]
+    A --> U["Login gate"]
+    U --> D["Dashboard: timeline, summary,<br/>weekly chart, CSV export"]
+```
+
+| Layer | Responsibility |
+| --- | --- |
+| Sensing | Detects an intake event at the compartment and timestamps it with the RTC |
+| Connectivity | The ESP8266 publishes each event to a ThingSpeak channel over Wi-Fi |
+| Storage | ThingSpeak retains the time series, one field per weekday plus an alarm field |
+| Presentation | Streamlit retrieves, transforms and visualises the data on demand |
+
+## Data flow
+
+```mermaid
+sequenceDiagram
+    participant P as Pillbox
+    participant TS as ThingSpeak
+    participant App as Streamlit app
+    participant User as User
+    P->>TS: Publish intake event (weekday field)
+    User->>App: Sign in
+    User->>App: Select a date
+    App->>App: Resolve weekday to field1..field7
+    App->>TS: GET feeds (up to 100 recent entries)
+    TS-->>App: JSON feeds, UTC timestamps
+    App->>App: Convert UTC to IST, coerce integers, keep last 7 days
+    App-->>User: Intake timeline, daily summary, alarm status
+    App->>TS: Read all weekday fields
+    App-->>User: Monday to Sunday weekly chart
+```
+
+1. **Login.** Access is gated behind a username and password check before the dashboard loads.
+2. **Date selection.** The chosen date is resolved to its weekday and mapped to the matching channel field.
+3. **Fetch.** The app calls the ThingSpeak REST API for that field and retrieves up to 100 recent feeds.
+4. **Transform.** UTC `created_at` timestamps are converted to IST, values are coerced to integers, and the data is filtered to the last seven days into a Pandas DataFrame.
+5. **Visualise.** A bar chart shows the intake timeline. The daily summary reports the total taken, the time of the last dose and the hours elapsed since. The log can be exported as CSV.
+6. **Alarm status.** The latest value of `field8` shows whether the reminder alarm is on or off.
+7. **Weekly summary.** All seven weekday fields are aggregated into an ordered Monday to Sunday Altair chart.
+
+## Data model
+
+| ThingSpeak field | Meaning |
+| --- | --- |
+| `field1` to `field7` | Pill intake events for Monday through Sunday |
+| `field8` | Reminder alarm status reported by the device |
 
 ## Features
 
-- **Protected dashboard** — a login gate sits in front of the monitoring view.
-- **Live IoT data** — intake events are pulled directly from a ThingSpeak cloud channel over its REST API.
-- **Date selector** — inspect any date; each weekday is mapped to its own sensor channel field.
-- **Intake timeline** — bar chart of pill events plotted against the time of day (last 7 days).
-- **Daily summary** — total pills taken, time of the last dose, and hours elapsed since.
-- **CSV export** — download the selected day's pill log as a CSV file.
-- **Alarm status** — reads the reminder-alarm state reported by the device.
-- **Weekly overview** — ordered Monday-to-Sunday adherence chart built with Altair.
-- **IST time handling** — UTC timestamps from the cloud are converted to India Standard Time.
-- **Sidebar controls** — project info, refresh, and logout.
+- Protected dashboard with a login gate in front of the monitoring view
+- Live IoT data pulled directly from a ThingSpeak cloud channel
+- Date selector, with each weekday mapped to its own channel field
+- Intake timeline for the last seven days, plotted against time of day
+- Daily summary: total pills, time of last dose, hours elapsed
+- CSV export of the selected day's pill log
+- Reminder alarm status read from the device
+- Weekly adherence overview ordered Monday to Sunday
+- India Standard Time handling of cloud timestamps
+- Sidebar with project information, refresh and logout
 
-## Tech stack
+## Technology stack
 
 | Layer | Technology |
-| :-- | :-- |
-| Frontend / app | Streamlit |
+| --- | --- |
+| Application | Streamlit |
 | Data handling | Pandas, NumPy |
 | Visualisation | Streamlit charts, Altair |
 | IoT backend | ThingSpeak REST API |
 | Networking | Requests |
-| Time zones | pytz (UTC to IST conversion) |
-
-On the hardware side, the pillbox prototype is built with an **ESP8266, HC-SR04 ultrasonic sensor, RTC, and OLED display**, publishing intake events to ThingSpeak over Wi-Fi.
+| Time zones | pytz |
+| Hardware | ESP8266, HC-SR04 ultrasonic sensor, RTC, OLED display |
 
 ## Getting started
 
-### Prerequisites
-
-- Python 3.10 or newer
-- A ThingSpeak channel receiving data from the pillbox device (channel ID and read API key)
-
-### Installation
+**Prerequisites:** Python 3.10 or newer, and a ThingSpeak channel receiving data from the pillbox, with its channel ID and read API key.
 
 ```bash
-# 1. Clone the repository
 git clone https://github.com/preettaneja/Pillbox-Live.git
 cd Pillbox-Live
-
-# 2. (Recommended) create and activate a virtual environment
 python -m venv .venv
-source .venv/bin/activate      # Windows: .venv\Scripts\activate
-
-# 3. Install dependencies
-pip install streamlit pandas numpy requests pytz altair
-```
-
-### Running
-
-```bash
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
 streamlit run new.py
 ```
 
-The app opens at `http://localhost:8501`.
+The application opens at http://localhost:8501.
 
-### Configuration
+## Configuration and security
 
-The app reads from a ThingSpeak channel and requires two values:
+The dashboard needs two values:
 
-- `THINGSPEAK_CHANNEL_ID` — your channel ID
-- `THINGSPEAK_READ_API_KEY` — the channel's read API key
+| Variable | Description |
+| --- | --- |
+| `THINGSPEAK_CHANNEL_ID` | ThingSpeak channel ID |
+| `THINGSPEAK_READ_API_KEY` | Read API key of the channel |
 
-The current version keeps the login credentials and the ThingSpeak read key inside the script for demonstration purposes. Before any real deployment, move them into environment variables or a `.streamlit/secrets.toml` file, and rotate any key that has already been committed.
+The current version of `new.py` keeps the login credentials and the ThingSpeak read key inside the script for demonstration. Before any real deployment, move them to environment variables or `.streamlit/secrets.toml`, and rotate any key that has been committed.
 
 ```python
-# Recommended pattern
 import os
-CHANNEL_ID   = os.environ["THINGSPEAK_CHANNEL_ID"]
+CHANNEL_ID = os.environ["THINGSPEAK_CHANNEL_ID"]
 READ_API_KEY = os.environ["THINGSPEAK_READ_API_KEY"]
 ```
 
-The dashboard expects the channel fields to be mapped as follows:
-
-| Field | Purpose |
-| :-- | :-- |
-| `field1` – `field7` | Pill intake events for Monday through Sunday |
-| `field8` | Reminder alarm status reported by the device |
-
-## How it works
-
-```text
-  ┌──────────────┐      ┌──────────────┐      ┌──────────────┐      ┌──────────────┐
-  │  Pillbox +   │ ───► │  Controller  │ ───► │  ThingSpeak  │ ───► │  Streamlit   │
-  │   sensors    │      │   (Wi-Fi)    │      │  IoT channel │      │  dashboard   │
-  └──────────────┘      └──────────────┘      └──────────────┘      └──────────────┘
-    intake event          publishes to           stores time            visualises
-     detected              the cloud              series data          and analyses
-```
-
-1. **Login** — the app gates access behind a username/password check before the dashboard loads.
-2. **Date selection** — the user picks a date; the weekday is resolved to its ThingSpeak field (`field1`–`field7`).
-3. **Fetch** — the app calls the ThingSpeak REST API for that field, retrieving up to 100 recent feeds.
-4. **Transform** — UTC `created_at` timestamps are converted to IST, values are coerced to integers, and the data is filtered to the last 7 days into a Pandas DataFrame.
-5. **Visualise** — a Streamlit bar chart shows the intake timeline, and a daily summary reports the total taken, the last dose time, and hours since. The log can be exported to CSV.
-6. **Alarm status** — the latest value of `field8` is read to show whether the reminder alarm is ON or OFF.
-7. **Weekly summary** — all seven day-fields are aggregated and rendered as an ordered Monday-to-Sunday Altair bar chart.
-
-## Project structure
+## Repository layout
 
 ```text
 Pillbox-Live/
-├── new.py       # Streamlit dashboard: login, ThingSpeak fetch, charts, weekly summary
-└── README.md    # Project documentation
+|-- new.py             Streamlit dashboard: login, ThingSpeak fetch, charts, weekly summary
+|-- requirements.txt   Python dependencies
+|-- LICENSE            MIT license
+|-- README.md          Project documentation
 ```
 
----
+## Roadmap
 
-Built by [Preet Taneja](https://www.linkedin.com/in/preet-taneja-b01686325)
+- Move credentials and API keys to environment variables or Streamlit secrets
+- Add missed-dose detection and caregiver alerts
+- Add per-medication schedules in place of a single weekday field map
+- Add automated tests for the data transformation layer
+
+## Author
+
+Preet Taneja, B.Tech in AI and Data Science, NIIT University.
